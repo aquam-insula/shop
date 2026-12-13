@@ -31,7 +31,6 @@ MOCK = [
         'imageUrl': '',
         'source': '',
         'supplier': '',
-        'stockOnHand': 4,
         'sheetName': 'Secret sheet',
     },
     {
@@ -65,7 +64,6 @@ MOCK = [
         'imageUrl': '',
         'source': 'stock',
         'supplier': '',
-        'stockOnHand': 12,
         'sheetName': 'Secret sheet',
     },
     {
