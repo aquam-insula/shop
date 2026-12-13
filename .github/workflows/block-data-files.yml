@@ -1,0 +1,66 @@
+name: Block leaked catalogue data
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  block-data-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Reject non-image data files and leaked catalogue keys
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+
+          python3 - << 'PY'
+          import os
+          import sys
+
+          image_ext = {
+              ".png",
+              ".jpg",
+              ".jpeg",
+              ".webp",
+              ".gif",
+              ".svg",
+              ".ico",
+              ".avif",
+          }
+          blocked = []
+          for root in ("data", "bla/data"):
+              if not os.path.isdir(root):
+                  continue
+              for dirpath, _dirnames, filenames in os.walk(root):
+                  for name in filenames:
+                      ext = os.path.splitext(name)[1].lower()
+                      if ext not in image_ext:
+                          blocked.append(os.path.join(dirpath, name))
+          if blocked:
+              print("Blocked non-image file under data/ or bla/data/:")
+              for path in sorted(blocked):
+                  print(path)
+              sys.exit(1)
+          print("data/ and bla/data/ contain no non-image files.")
+          PY
+          if [ $? -ne 0 ]; then
+            fail=1
+          fi
+
+          # The key names live in this workflow so the check can find them.
+          # Exclude this file; every other path is in scope.
+          pattern='unitCostOfSale|freightAud|exportAudExGst|pricingCalculation|quoteTradePriceAudExGst|stockOnHand|storageLocation'
+          if git grep -n -I -E "$pattern" -- . ':(exclude).github/workflows/block-data-files.yml'; then
+            echo "Blocked: leaked catalogue key found outside the guard workflow."
+            fail=1
+          else
+            echo "No leaked catalogue keys outside the guard workflow."
+          fi
+
+          exit "$fail"

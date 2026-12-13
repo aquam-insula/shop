@@ -1259,10 +1259,6 @@
     }
     function unitVip(price) { return Number((number(price) * (1 + state.vatRate)).toFixed(2)); }
     function vip(product) { return unitVip(product && product.price); }
-    function productStorageLocation(product) {
-      return /^[SJ]/i.test(text(product.productNumber).trim()) ? text(product.storageLocation).trim() : '';
-    }
-
     const LOCAL_MARINE_TAXONOMY = {
       'Stainless Steel Fittings': ['Rigging & Architectural', 'Stainless Rigging Fittings'],
       'Fasteners': ['Hull, Deck & Cabin Hardware', 'Fasteners & General Hardware'],
@@ -1322,7 +1318,6 @@
         brand: text(product.brand),
         variant: text(product.variant),
         material: text(product.material),
-        storageLocation: text(product.storageLocation),
         originalCategory: text(product.subCategory),
         category: taxonomy[0],
         subCategory: taxonomy[1],
@@ -2414,7 +2409,6 @@
           description: product.description,
           brand: product.brand,
           variant: product.variant,
-          storageLocation: product.storageLocation,
           category: product.category,
           subCategory: product.subCategory,
           price: product.price,
@@ -2468,8 +2462,7 @@
         name.textContent = item.description;
         const meta = document.createElement('div');
         meta.className = 'basket-item-meta';
-        const locationText = productStorageLocation(item);
-        meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber, locationText ? `Location: ${locationText}` : ''].filter(Boolean).join(' / ');
+        meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber].filter(Boolean).join(' / ');
         const quantityRow = document.createElement('div');
         quantityRow.className = 'quantity-row';
         const controls = document.createElement('div');
@@ -2558,9 +2551,8 @@
       document.getElementById('detailName').textContent = product.description;
       document.getElementById('detailCode').textContent = product.productNumber;
       const location = document.getElementById('detailLocation');
-      const locationText = productStorageLocation(product);
-      location.textContent = locationText ? `Location: ${locationText}` : '';
-      location.classList.toggle('hidden', !locationText);
+      location.textContent = '';
+      location.classList.add('hidden');
       document.getElementById('detailMeta').textContent = [product.brand, product.variant, product.material, product.category, product.subCategory, product.fulfilment].filter(Boolean).join(' / ');
       document.getElementById('detailPrice').textContent = money(vip(product));
       document.getElementById('detailInformation').textContent = productInformationText(product) || product.description;

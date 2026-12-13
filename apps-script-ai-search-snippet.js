@@ -155,8 +155,7 @@ function compactShopSearchProduct_(p) {
     material: String(p.material || '').trim(),
     sheetName: String(p.sheetName || '').trim(),
     superCategory: String(p.superCategory || '').trim(),
-    subCategory: String(p.subCategory || '').trim(),
-    storageLocation: String(p.storageLocation || '').trim()
+    subCategory: String(p.subCategory || '').trim()
   };
 }
 
@@ -169,8 +168,7 @@ function buildShopCatalogueText_(products) {
       'material=' + p.material,
       'superCategory=' + p.superCategory,
       'subCategory=' + p.subCategory,
-      'sheetName=' + p.sheetName,
-      'storageLocation=' + p.storageLocation
+      'sheetName=' + p.sheetName
     ].join(' | ');
   }).join('\n');
 }

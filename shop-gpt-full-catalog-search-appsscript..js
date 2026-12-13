@@ -159,8 +159,7 @@ function compactShopProductForSearch_(product) {
     material: String(product.material || '').trim(),
     superCategory: String(product.superCategory || '').trim(),
     subCategory: String(product.subCategory || '').trim(),
-    sheet: String(product.sheetName || '').trim(),
-    location: String(product.storageLocation || '').trim()
+    sheet: String(product.sheetName || '').trim()
   };
 }
 
@@ -173,8 +172,7 @@ function buildShopCataloguePromptText_(products) {
       'material=' + product.material,
       'super=' + product.superCategory,
       'sub=' + product.subCategory,
-      'sheet=' + product.sheet,
-      'loc=' + product.location
+      'sheet=' + product.sheet
     ].join(' | ');
   }).join('\n');
 }

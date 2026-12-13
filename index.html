@@ -1434,15 +1434,8 @@
     }
     function unitVip(price) { return Number((number(price) * (1 + state.vatRate)).toFixed(2)); }
     function vip(product) { return unitVip(product && product.price); }
-    function productStorageLocation(product) {
-      return /^[SJ]/i.test(text(product.productNumber).trim()) ? text(product.storageLocation).trim() : '';
-    }
     function productCardMeta(product) {
-      const location = productStorageLocation(product);
-      return [
-        text(product.material).trim(),
-        location
-      ].filter(Boolean).join(' - ');
+      return text(product.material).trim();
     }
     function isToolsProduct(product) {
       return product && product.source === 'stock' &&
@@ -1511,7 +1504,6 @@
         brand: text(product.brand),
         variant: text(product.variant),
         material: text(product.material),
-        storageLocation: text(product.storageLocation),
         originalCategory: text(product.subCategory),
         category: taxonomy[0],
         subCategory: taxonomy[1],
@@ -2856,7 +2848,6 @@
           brand: product.brand,
           variant: product.variant,
           material: product.material,
-          storageLocation: product.storageLocation,
           category: product.category,
           subCategory: product.subCategory,
           price: product.price,
@@ -2910,8 +2901,7 @@
         name.textContent = item.description;
         const meta = document.createElement('div');
         meta.className = 'basket-item-meta';
-        const locationText = productStorageLocation(item);
-        const itemDetails = [text(item.material).trim(), locationText].filter(Boolean).join(' - ');
+        const itemDetails = text(item.material).trim();
         meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber, itemDetails].filter(Boolean).join(' / ');
         const quantityRow = document.createElement('div');
         quantityRow.className = 'quantity-row';
