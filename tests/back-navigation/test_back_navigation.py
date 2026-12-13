@@ -3,8 +3,89 @@ from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8765/shop/'
 LIVE = 'github.io' in BASE
-import os
-REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+
+def build_mock_catalog():
+    """Synthetic public-feed rows. Not a copy of the live catalogue."""
+    rows = []
+    for i in range(4):
+        rows.append({
+            'productNumber': f'T{i + 1:04d}',
+            'description': f'Tool {i + 1}',
+            'brand': 'Aquam',
+            'variant': '',
+            'material': 'Steel',
+            'storageLocation': 'Hidden',
+            'superCategory': 'Marine Chandlery',
+            'subCategory': 'Tools',
+            'categoryDisplayOrder': 1,
+            'productDisplayOrder': i + 1,
+            'price': 10,
+            'imageUrl': '',
+            'source': 'stock',
+            'supplier': '',
+        })
+    for sub, order, count in (
+        ('Electrical', 2, 48),
+        ('Ropes', 3, 6),
+        ('Lights', 4, 6),
+        ('Fasteners', 5, 6),
+        ('Plumbing', 6, 6),
+    ):
+        for i in range(count):
+            rows.append({
+                'productNumber': f'M{len(rows):04d}',
+                'description': f'{sub} item {i + 1}',
+                'brand': 'Aquam',
+                'variant': '',
+                'material': 'Brass',
+                'storageLocation': 'Do not show',
+                'superCategory': 'Marine Chandlery',
+                'subCategory': sub,
+                'categoryDisplayOrder': order,
+                'productDisplayOrder': i + 1,
+                'price': 20,
+                'imageUrl': '',
+                'source': 'stock',
+                'supplier': '',
+            })
+    for i in range(8):
+        rows.append({
+            'productNumber': f'A{i + 1:04d}',
+            'description': f'Stainless anchor {i + 1}',
+            'brand': 'Aquam',
+            'variant': '',
+            'material': 'Steel',
+            'storageLocation': '',
+            'superCategory': 'Marine Chandlery',
+            'subCategory': 'Anchors & Chains',
+            'categoryDisplayOrder': 7,
+            'productDisplayOrder': i + 1,
+            'price': 30,
+            'imageUrl': '',
+            'source': 'stock',
+            'supplier': '',
+        })
+    for sub, order in (("Women's Beachwear", 1), ('Necklaces', 2)):
+        for i in range(3):
+            rows.append({
+                'productNumber': f'L{order}{i + 1:03d}',
+                'description': f'{sub} item {i + 1}',
+                'brand': 'Island',
+                'variant': '',
+                'material': 'Cotton',
+                'storageLocation': '',
+                'superCategory': 'Maritime Lifestyle',
+                'subCategory': sub,
+                'categoryDisplayOrder': order,
+                'productDisplayOrder': i + 1,
+                'price': 15,
+                'imageUrl': '',
+                'source': 'stock',
+                'supplier': '',
+            })
+    return rows
+
+MOCK_CATALOG = build_mock_catalog()
 results = []
 def check(name, cond, detail=''):
     results.append((name, bool(cond), detail))
@@ -22,10 +103,13 @@ def setup_routes(ctx):
         return route.fulfill(status=200, content_type='application/json', body='{}')
     ctx.route(re.compile(r'https://script\.google(usercontent)?\.com/.*'), stub_gas)
     ctx.route(re.compile(r'https://aqiml-search\..*'), stub_gas)
-    ctx.route(re.compile(r'https://fbm\.framesoft\.com/.*'), lambda r: r.fulfill(status=200, content_type='application/json', body='{"quotationNr":"TEST"}'))
-    if not LIVE:
-        ctx.route(re.compile(r'https://raw\.githubusercontent\.com/aquam-insula/shop/main/data/shop_products\.json.*'),
-                  lambda r: r.fulfill(status=200, content_type='application/json', path=f'{REPO}/data/shop_products.json'))
+    def stub_fbm(route):
+        if 'shop-inhouse-catalog' in route.request.url:
+            if LIVE:
+                return route.continue_()
+            return route.fulfill(status=200, content_type='application/json', body=json.dumps(MOCK_CATALOG))
+        return route.fulfill(status=200, content_type='application/json', body=json.dumps({'quotationNr': 'TEST'}))
+    ctx.route(re.compile(r'https://fbm\.framesoft\.com/.*'), stub_fbm)
     ctx.route(re.compile(r'.*\.(png|jpe?g|webp|gif)(\?.*)?$'), lambda r: r.abort() if r.request.resource_type == 'image' and 'drive.google' not in r.request.url and 'raw.githubusercontent' not in r.request.url and '127.0.0.1' not in r.request.url and 'github.io' not in r.request.url else r.continue_())
     ctx.route(re.compile(r'https://(drive|lh\d)\.google(usercontent)?\.com/.*'), lambda r: r.abort())
 
