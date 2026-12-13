@@ -1177,9 +1177,8 @@
   <script>
     'use strict';
 
-    const SHOP_DATA_URL = './data/shop_products.json';
-    const BLA_SEARCH_DATA_URL = './data/bla_products_compact.json';
-    const BLA_SUMMARY_URL = './bla/data/bla_catalogue_summary_appsscript.json';
+    const SHOP_DATA_URL = 'https://fbm.framesoft.com/api/v1/public/shop-inhouse-catalog';
+    const FBM_SHOP_QUOTE_URL = 'https://fbm.framesoft.com/api/v1/public/shop-quotation';
     const SEARCH_PROXY_URL = 'https://aqiml-search.t-98d.workers.dev';
     const SHOP_GAS_URL = 'https://script.google.com/macros/s/AKfycbxpg0ptxrXsGXO6vmir-RxK5mHQ_I5XdFPxNeIp9uDgPumGxz9c9ATs_r51Mr4R4UpONA/exec';
     const BLA_GAS_URL = 'https://script.google.com/macros/s/AKfycbxQxHW4iCUh7im8_Q6jXbx5aLAxglySAgXkE7tIDyI6Wx0iHP2OhIOdKhB29vHZoO8/exec';
@@ -1202,6 +1201,7 @@
       blaPromise: null,
       blaSummary: null,
       blaChunks: new Map(),
+      catalogueReady: false,
       visibleResults: [],
       unfilteredResults: [],
       basket: [],
@@ -1259,6 +1259,9 @@
     }
     function unitVip(price) { return Number((number(price) * (1 + state.vatRate)).toFixed(2)); }
     function vip(product) { return unitVip(product && product.price); }
+    function productStorageLocation(product) {
+      return /^[SJ]/i.test(text(product.productNumber).trim()) ? text(product.storageLocation).trim() : '';
+    }
     const LOCAL_MARINE_TAXONOMY = {
       'Stainless Steel Fittings': ['Rigging & Architectural', 'Stainless Rigging Fittings'],
       'Fasteners': ['Hull, Deck & Cabin Hardware', 'Fasteners & General Hardware'],
@@ -1318,6 +1321,7 @@
         brand: text(product.brand),
         variant: text(product.variant),
         material: text(product.material),
+        storageLocation: text(product.storageLocation),
         originalCategory: text(product.subCategory),
         category: taxonomy[0],
         subCategory: taxonomy[1],
@@ -1386,6 +1390,27 @@
       }
     }
 
+    async function postJson(url, payload, timeoutMs) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs || 20000);
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload || {}),
+          signal: controller.signal
+        });
+        const raw = await response.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (error) {}
+        const detail = typeof data.detail === 'string' ? data.detail : data.error;
+        if (!response.ok || detail) throw new Error(detail || `Request failed (${response.status})`);
+        return data;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function postForm(url, params, timeoutMs) {
       const body = new URLSearchParams();
       Object.entries(params || {}).forEach(([key, value]) => body.append(key, value));
@@ -1438,45 +1463,89 @@
       localStorage.setItem(BASKET_STORAGE_KEY, JSON.stringify(state.basket));
     }
 
+    const CATALOGUE_FIELDS = [
+      'productNumber', 'description', 'brand', 'variant', 'material', 'storageLocation',
+      'superCategory', 'subCategory', 'categoryDisplayOrder', 'productDisplayOrder',
+      'price', 'imageUrl', 'imageHash', 'source', 'supplier',
+      'catalogueDescription', 'websiteDescription', 'descriptionHtml',
+      'topCategory', 'categoryName', 'subCategoryName', 'productWebSearchImageUrl',
+      'productWebsiteImageSourceUrl', 'productWebSearchImageSourceUrl'
+    ];
+
+    function catalogueRecord(product) {
+      const source = product && typeof product === 'object' ? product : {};
+      const record = {};
+      CATALOGUE_FIELDS.forEach(key => {
+        if (Object.prototype.hasOwnProperty.call(source, key)) record[key] = source[key];
+      });
+      return record;
+    }
+
+    function isBlaCatalogueProduct(product) {
+      const rawNum = text(product && product.productNumber).trim();
+      return /^B/i.test(rawNum)
+        || text(product && product.source).toLowerCase() === 'bla'
+        || text(product && product.supplier).toUpperCase() === 'BLA';
+    }
+
+    function summarizeBlaProducts(products) {
+      const categories = new Map();
+      (products || []).forEach(product => {
+        const name = text(product.category).trim();
+        if (!name) return;
+        if (!categories.has(name)) {
+          categories.set(name, { count: 0, order: Number.MAX_SAFE_INTEGER, subcategories: new Map() });
+        }
+        const category = categories.get(name);
+        category.count += 1;
+        const order = number(product.categoryDisplayOrder);
+        if (order > 0 && order < category.order) category.order = order;
+        const subName = text(product.subCategory).trim() || name;
+        category.subcategories.set(subName, (category.subcategories.get(subName) || 0) + 1);
+      });
+      const list = Array.from(categories.entries())
+        .sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]))
+        .map(([name, category]) => ({
+          name,
+          count: category.count,
+          subcategories: Array.from(category.subcategories.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([subName, count]) => ({ name: subName, count }))
+        }));
+      return { totalProducts: (products || []).length, categories: list };
+    }
+
     async function loadShopProducts() {
       const rows = await fetchJson(SHOP_DATA_URL, 30000);
-      state.shopProducts = (Array.isArray(rows) ? rows : [])
-        .filter(product => !text(product.productNumber).startsWith('X'))
-        .map(normalizeShopProduct);
+      if (!Array.isArray(rows)) throw new Error('Shop catalogue was not a product list.');
+      const stock = [];
+      const bla = [];
+      rows.forEach(product => {
+        if (text(product && product.productNumber).startsWith('X')) return;
+        const record = catalogueRecord(product);
+        if (isBlaCatalogueProduct(record)) bla.push(record);
+        else stock.push(record);
+      });
+      state.shopProducts = stock.map(normalizeShopProduct);
+      state.blaProducts = bla.map(normalizeBlaProduct);
+      state.blaSummary = summarizeBlaProducts(state.blaProducts);
+      state.catalogueReady = true;
     }
 
     async function loadBlaSummary() {
-      const data = await fetchJson(BLA_SUMMARY_URL, 20000);
-      state.blaSummary = data && Array.isArray(data.categories) ? data : { totalProducts: 0, categories: [] };
+      if (!state.blaSummary) state.blaSummary = summarizeBlaProducts(state.blaProducts);
       return state.blaSummary;
     }
 
     function loadBlaProducts() {
-      if (state.blaProducts.length) return Promise.resolve(state.blaProducts);
-      if (state.blaPromise) return state.blaPromise;
-      state.blaPromise = fetchJson(BLA_SEARCH_DATA_URL, 90000)
-        .then(rows => {
-          state.blaProducts = (Array.isArray(rows) ? rows : []).map(normalizeBlaProduct);
-          return state.blaProducts;
-        })
-        .catch(error => {
-          state.blaPromise = null;
-          throw error;
-        });
-      return state.blaPromise;
+      if (state.catalogueReady || state.blaProducts.length) return Promise.resolve(state.blaProducts);
+      return Promise.resolve([]);
     }
 
     async function loadBlaSubcategoryChunk(categoryName, subcategoryName) {
-      const category = blaCategorySummary(categoryName);
-      const subcategory = category && Array.isArray(category.subcategories)
-        ? category.subcategories.find(item => item.name === subcategoryName)
-        : null;
-      if (!subcategory || !subcategory.file) return [];
-      if (state.blaChunks.has(subcategory.file)) return state.blaChunks.get(subcategory.file);
-      const rows = await fetchJson(`./bla/data/catalogue-chunks/${subcategory.file}`, 30000);
-      const products = (Array.isArray(rows) ? rows : []).map(normalizeBlaProduct);
-      state.blaChunks.set(subcategory.file, products);
-      return products;
+      return state.blaProducts.filter(product =>
+        text(product.category) === categoryName && text(product.subCategory) === subcategoryName
+      );
     }
 
     function prefetchBla() {
@@ -1790,17 +1859,39 @@
     }
 
     function unifiedCategorySummaries() {
-      return blaCategorySummaries().map(category => {
-        const localRows = localCategoryProducts(category.name);
-        return {
-          ...category,
-          count: number(category.count) + localRows.length,
-          subcategories: (category.subcategories || []).map(subcategory => ({
-            ...subcategory,
-            count: number(subcategory.count) + localRows.filter(product => product.subCategory === subcategory.name).length
-          }))
-        };
+      const blaCategories = blaCategorySummaries();
+      if (blaCategories.length) {
+        return blaCategories.map(category => {
+          const localRows = localCategoryProducts(category.name);
+          return {
+            ...category,
+            count: number(category.count) + localRows.length,
+            subcategories: (category.subcategories || []).map(subcategory => ({
+              ...subcategory,
+              count: number(subcategory.count) + localRows.filter(product => product.subCategory === subcategory.name).length
+            }))
+          };
+        });
+      }
+      const localCategoryMap = new Map();
+      localMarineProducts().forEach(product => {
+        const catName = product.category || 'Other Marine';
+        if (catName === 'Tools') return;
+        const subCatName = product.subCategory || catName;
+        if (!localCategoryMap.has(catName)) localCategoryMap.set(catName, { count: 0, subcategories: new Map() });
+        const catData = localCategoryMap.get(catName);
+        catData.count += 1;
+        catData.subcategories.set(subCatName, (catData.subcategories.get(subCatName) || 0) + 1);
       });
+      const summaries = [];
+      localCategoryMap.forEach((localData, catName) => {
+        summaries.push({
+          name: catName,
+          count: localData.count,
+          subcategories: Array.from(localData.subcategories.entries()).map(([name, count]) => ({ name, count }))
+        });
+      });
+      return summaries;
     }
 
     function unifiedCategorySummary(name) {
@@ -2409,6 +2500,7 @@
           description: product.description,
           brand: product.brand,
           variant: product.variant,
+          storageLocation: product.storageLocation,
           category: product.category,
           subCategory: product.subCategory,
           price: product.price,
@@ -2462,7 +2554,8 @@
         name.textContent = item.description;
         const meta = document.createElement('div');
         meta.className = 'basket-item-meta';
-        meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber].filter(Boolean).join(' / ');
+        const locationText = productStorageLocation(item);
+        meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber, locationText ? `Location: ${locationText}` : ''].filter(Boolean).join(' / ');
         const quantityRow = document.createElement('div');
         quantityRow.className = 'quantity-row';
         const controls = document.createElement('div');
@@ -2551,8 +2644,9 @@
       document.getElementById('detailName').textContent = product.description;
       document.getElementById('detailCode').textContent = product.productNumber;
       const location = document.getElementById('detailLocation');
-      location.textContent = '';
-      location.classList.add('hidden');
+      const locationText = productStorageLocation(product);
+      location.textContent = locationText ? `Location: ${locationText}` : '';
+      location.classList.toggle('hidden', !locationText);
       document.getElementById('detailMeta').textContent = [product.brand, product.variant, product.material, product.category, product.subCategory, product.fulfilment].filter(Boolean).join(' / ');
       document.getElementById('detailPrice').textContent = money(vip(product));
       document.getElementById('detailInformation').textContent = productInformationText(product) || product.description;
@@ -2656,16 +2750,14 @@
       button.textContent = 'Sending...';
       status.textContent = 'Sending your quote request...';
       try {
-        const result = await postForm(`${SHOP_GAS_URL}?action=submitQuotation`, {
-          quotationData: JSON.stringify(quotationData)
-        }, 30000);
+        const result = await postJson(FBM_SHOP_QUOTE_URL, quotationData, 30000);
         const quotationNumber = text(result.quotationNr);
         status.textContent = quotationNumber
           ? `Quotation ${quotationNumber} has been sent. Thank you.`
           : 'Your quotation request has been sent. Thank you.';
         state.basket = [];
         saveBasket();
-        updateBasket();
+        renderBasket();
         document.getElementById('quoteName').value = '';
         document.getElementById('quoteEmail').value = '';
       } catch (error) {
@@ -2734,14 +2826,7 @@
       state.section = state.startMode === 'lifestyle' ? 'lifestyle' : 'home';
       applyStartMode();
       try {
-        await Promise.all([
-          loadShopProducts(),
-          loadBlaSummary().catch(error => {
-            console.warn('BLA category summary unavailable', error);
-            state.blaSummary = { totalProducts: 0, categories: [] };
-            return state.blaSummary;
-          })
-        ]);
+        await loadShopProducts();
         renderBasket();
         setSection(state.section, true);
         fetchJson(`${SHOP_GAS_URL}?action=getVatRate`, 8000)
@@ -2755,7 +2840,7 @@
         console.error('Prototype initialization failed', error);
         elements.loadingPanel.classList.add('hidden');
         elements.emptyPanel.classList.remove('hidden');
-        elements.emptyPanel.textContent = 'The test page could not load the local product feed. Please refresh and try again.';
+        elements.emptyPanel.textContent = 'The product catalogue could not be loaded. Please refresh and try again.';
         elements.resultCount.textContent = 'Product feed unavailable';
       }
     }

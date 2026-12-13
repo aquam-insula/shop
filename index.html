@@ -1331,10 +1331,7 @@
   <script>
     'use strict';
 
-    const SHOP_DATA_URL = 'https://raw.githubusercontent.com/aquam-insula/shop/main/data/shop_products.json';
-    const SHOP_DATA_FALLBACK_URL = './data/shop_products.json';
-    const BLA_SEARCH_DATA_URL = './data/bla_products_compact.json';
-    const BLA_SUMMARY_URL = './bla/data/bla_catalogue_summary_appsscript.json';
+    const SHOP_DATA_URL = 'https://fbm.framesoft.com/api/v1/public/shop-inhouse-catalog';
     const VISIT_DATA_VERSION = Date.now().toString(36);
     const SEARCH_PROXY_URL = 'https://aqiml-search.t-98d.workers.dev';
     const SHOP_GAS_URL = 'https://script.google.com/macros/s/AKfycbxpg0ptxrXsGXO6vmir-RxK5mHQ_I5XdFPxNeIp9uDgPumGxz9c9ATs_r51Mr4R4UpONA/exec';
@@ -1359,6 +1356,7 @@
       blaPromise: null,
       blaSummary: null,
       blaChunks: new Map(),
+      catalogueReady: false,
       visibleResults: [],
       unfilteredResults: [],
       basket: [],
@@ -1434,8 +1432,15 @@
     }
     function unitVip(price) { return Number((number(price) * (1 + state.vatRate)).toFixed(2)); }
     function vip(product) { return unitVip(product && product.price); }
+    function productStorageLocation(product) {
+      return /^[SJ]/i.test(text(product.productNumber).trim()) ? text(product.storageLocation).trim() : '';
+    }
     function productCardMeta(product) {
-      return text(product.material).trim();
+      const location = productStorageLocation(product);
+      return [
+        text(product.material).trim(),
+        location
+      ].filter(Boolean).join(' - ');
     }
     function isToolsProduct(product) {
       return product && product.source === 'stock' &&
@@ -1504,6 +1509,7 @@
         brand: text(product.brand),
         variant: text(product.variant),
         material: text(product.material),
+        storageLocation: text(product.storageLocation),
         originalCategory: text(product.subCategory),
         category: taxonomy[0],
         subCategory: taxonomy[1],
@@ -1669,88 +1675,89 @@
       localStorage.setItem(BASKET_STORAGE_KEY, JSON.stringify(state.basket));
     }
 
-    async function loadShopProducts() {
-      let rows;
-      try {
-        rows = await fetchJson(SHOP_DATA_URL, 30000);
-      } catch (error) {
-        console.warn('Current repository catalogue unavailable; using the published fallback.', error);
-        rows = await fetchJson(SHOP_DATA_FALLBACK_URL, 30000);
-      }
-      state.shopProducts = (Array.isArray(rows) ? rows : [])
-        .filter(product => !text(product.productNumber).startsWith('X'))
-        .map(normalizeShopProduct);
+    const CATALOGUE_FIELDS = [
+      'productNumber', 'description', 'brand', 'variant', 'material', 'storageLocation',
+      'superCategory', 'subCategory', 'categoryDisplayOrder', 'productDisplayOrder',
+      'price', 'imageUrl', 'imageHash', 'source', 'supplier',
+      'catalogueDescription', 'websiteDescription', 'descriptionHtml',
+      'topCategory', 'categoryName', 'subCategoryName', 'productWebSearchImageUrl',
+      'productWebsiteImageSourceUrl', 'productWebSearchImageSourceUrl'
+    ];
+
+    function catalogueRecord(product) {
+      const source = product && typeof product === 'object' ? product : {};
+      const record = {};
+      CATALOGUE_FIELDS.forEach(key => {
+        if (Object.prototype.hasOwnProperty.call(source, key)) record[key] = source[key];
+      });
+      return record;
     }
 
-    function normalizeBlaSummaryData(data) {
-      if (!data) return { totalProducts: 0, categories: [] };
-      if (Array.isArray(data.categories)) return data;
-      if (data.categories && typeof data.categories === 'object') {
-        const categoriesArray = Object.entries(data.categories).map(([catName, catObj]) => {
-          const subCategoriesDict = (catObj && (catObj.subCategories || catObj.subcategories)) || {};
-          const subcategoriesArray = Array.isArray(subCategoriesDict)
-            ? subCategoriesDict
-            : Object.entries(subCategoriesDict).map(([subName, subObj]) => ({
-                name: subName,
-                count: typeof subObj === 'number' ? subObj : (subObj && subObj.count) || 0,
-                file: (subObj && subObj.file) || `${assetSlug(catName)}--${assetSlug(subName)}.json`
-              }));
-          return {
-            name: catName,
-            count: (catObj && catObj.count) || 0,
-            subcategories: subcategoriesArray
-          };
-        });
-        return {
-          totalProducts: data.totalProducts || 0,
-          categories: categoriesArray
-        };
-      }
-      return { totalProducts: 0, categories: [] };
+    function isBlaCatalogueProduct(product) {
+      const rawNum = text(product && product.productNumber).trim();
+      return /^B/i.test(rawNum)
+        || text(product && product.source).toLowerCase() === 'bla'
+        || text(product && product.supplier).toUpperCase() === 'BLA';
+    }
+
+    function summarizeBlaProducts(products) {
+      const categories = new Map();
+      (products || []).forEach(product => {
+        const name = text(product.category).trim();
+        if (!name) return;
+        if (!categories.has(name)) {
+          categories.set(name, { count: 0, order: Number.MAX_SAFE_INTEGER, subcategories: new Map() });
+        }
+        const category = categories.get(name);
+        category.count += 1;
+        const order = number(product.categoryDisplayOrder);
+        if (order > 0 && order < category.order) category.order = order;
+        const subName = text(product.subCategory).trim() || name;
+        category.subcategories.set(subName, (category.subcategories.get(subName) || 0) + 1);
+      });
+      const list = Array.from(categories.entries())
+        .sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]))
+        .map(([name, category]) => ({
+          name,
+          count: category.count,
+          subcategories: Array.from(category.subcategories.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([subName, count]) => ({ name: subName, count }))
+        }));
+      return { totalProducts: (products || []).length, categories: list };
+    }
+
+    async function loadShopProducts() {
+      const rows = await fetchJson(SHOP_DATA_URL, 30000);
+      if (!Array.isArray(rows)) throw new Error('Shop catalogue was not a product list.');
+      const stock = [];
+      const bla = [];
+      rows.forEach(product => {
+        if (text(product && product.productNumber).startsWith('X')) return;
+        const record = catalogueRecord(product);
+        if (isBlaCatalogueProduct(record)) bla.push(record);
+        else stock.push(record);
+      });
+      state.shopProducts = stock.map(normalizeShopProduct);
+      state.blaProducts = bla.map(normalizeBlaProduct);
+      state.blaSummary = summarizeBlaProducts(state.blaProducts);
+      state.catalogueReady = true;
     }
 
     async function loadBlaSummary() {
-      const data = await fetchJson(BLA_SUMMARY_URL, 20000);
-      state.blaSummary = normalizeBlaSummaryData(data);
+      if (!state.blaSummary) state.blaSummary = summarizeBlaProducts(state.blaProducts);
       return state.blaSummary;
     }
 
     function loadBlaProducts() {
-      if (state.blaProducts.length) return Promise.resolve(state.blaProducts);
-      if (state.blaPromise) return state.blaPromise;
-      state.blaPromise = fetchJson(BLA_SEARCH_DATA_URL, 90000)
-        .then(rows => {
-          state.blaProducts = (Array.isArray(rows) ? rows : []).map(normalizeBlaProduct);
-          return state.blaProducts;
-        })
-        .catch(error => {
-          state.blaPromise = null;
-          throw error;
-        });
-      return state.blaPromise;
+      if (state.catalogueReady || state.blaProducts.length) return Promise.resolve(state.blaProducts);
+      return Promise.resolve([]);
     }
 
     async function loadBlaSubcategoryChunk(categoryName, subcategoryName) {
-      const category = blaCategorySummary(categoryName);
-      const subcategory = category && Array.isArray(category.subcategories)
-        ? category.subcategories.find(item => item.name === subcategoryName)
-        : null;
-      if (!subcategory || !subcategory.file) return [];
-      if (state.blaChunks.has(subcategory.file)) return state.blaChunks.get(subcategory.file);
-      let products = [];
-      try {
-        const rows = await fetchJson(`./bla/data/catalogue-chunks/${subcategory.file}`, 30000);
-        products = (Array.isArray(rows) ? rows : []).map(normalizeBlaProduct);
-      } catch (error) {
-        console.warn(`Chunk file ${subcategory.file} failed to load, falling back to compact search feed`, error);
-        const allBla = await loadBlaProducts().catch(() => []);
-        products = allBla.filter(p =>
-          (p.category === categoryName || p.topCategory === categoryName || p.categoryName === categoryName) &&
-          (p.subCategory === subcategoryName || p.subCategoryName === subcategoryName)
-        );
-      }
-      state.blaChunks.set(subcategory.file, products);
-      return products;
+      return state.blaProducts.filter(product =>
+        matchCategoryName(product, categoryName) && matchSubcategoryName(product, subcategoryName)
+      );
     }
 
     function prefetchBla() {
@@ -2848,6 +2855,7 @@
           brand: product.brand,
           variant: product.variant,
           material: product.material,
+          storageLocation: product.storageLocation,
           category: product.category,
           subCategory: product.subCategory,
           price: product.price,
@@ -2901,7 +2909,8 @@
         name.textContent = item.description;
         const meta = document.createElement('div');
         meta.className = 'basket-item-meta';
-        const itemDetails = text(item.material).trim();
+        const locationText = productStorageLocation(item);
+        const itemDetails = [text(item.material).trim(), locationText].filter(Boolean).join(' - ');
         meta.textContent = [item.source === 'bla' ? 'BLA range' : 'In house', item.productNumber, itemDetails].filter(Boolean).join(' / ');
         const quantityRow = document.createElement('div');
         quantityRow.className = 'quantity-row';
@@ -3559,14 +3568,7 @@
       state.section = state.startMode === 'lifestyle' ? 'lifestyle' : 'home';
       applyStartMode();
       try {
-        await Promise.all([
-          loadShopProducts(),
-          loadBlaSummary().catch(error => {
-            console.warn('BLA category summary unavailable', error);
-            state.blaSummary = { totalProducts: 0, categories: [] };
-            return state.blaSummary;
-          })
-        ]);
+        await loadShopProducts();
         renderBasket();
         await navStart();
         fetchJson(`${SHOP_GAS_URL}?action=getVatRate`, 8000)
@@ -3580,7 +3582,7 @@
         console.error('Prototype initialization failed', error);
         elements.loadingPanel.classList.add('hidden');
         elements.emptyPanel.classList.remove('hidden');
-        elements.emptyPanel.textContent = 'The test page could not load the local product feed. Please refresh and try again.';
+        elements.emptyPanel.textContent = 'The product catalogue could not be loaded. Please refresh and try again.';
         elements.resultCount.textContent = 'Product feed unavailable';
       }
     }

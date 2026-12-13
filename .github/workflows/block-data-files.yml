@@ -55,7 +55,8 @@ jobs:
 
           # The key names live in this workflow so the check can find them.
           # Exclude this file; every other path is in scope.
-          pattern='unitCostOfSale|freightAud|exportAudExGst|pricingCalculation|quoteTradePriceAudExGst|stockOnHand|storageLocation'
+          # storageLocation is a public catalogue field the shop shows for S and J products.
+          pattern='unitCostOfSale|freightAud|exportAudExGst|pricingCalculation|quoteTradePriceAudExGst|stockOnHand'
           if git grep -n -I -E "$pattern" -- . ':(exclude).github/workflows/block-data-files.yml'; then
             echo "Blocked: leaked catalogue key found outside the guard workflow."
             fail=1
